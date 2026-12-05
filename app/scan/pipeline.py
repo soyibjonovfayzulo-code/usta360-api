@@ -56,7 +56,8 @@ def reconstruct(frames_dir: Path, work: Path, progress: Callable[[float], None],
     s = get_scan_settings()
     return colmap.reconstruct(
         colmap.find_colmap(s.colmap_path), frames_dir, work,
-        use_gpu=s.colmap_use_gpu, dense=s.colmap_dense, timeout_s=s.colmap_timeout_s, progress=progress, cancelled=cancelled,
+        use_gpu=s.colmap_use_gpu, dense=s.colmap_dense, timeout_s=s.colmap_timeout_s,
+        threads=s.colmap_threads, max_features=s.colmap_max_features, progress=progress, cancelled=cancelled,
     )
 
 

@@ -20,9 +20,12 @@ class ScanSettings(BaseSettings):
     # Run dense reconstruction (needs CUDA). Sparse is used when dense is off or fails.
     colmap_dense: bool = False
     colmap_timeout_s: int = Field(default=3600, ge=60, le=6 * 3600)
+    # Defaults fit a free 512 MB cloud instance: more threads/features/frames run it out of memory.
+    colmap_threads: int = Field(default=2, ge=1, le=64)
+    colmap_max_features: int = Field(default=4096, ge=1024, le=16384)
 
-    scan_max_frames: int = Field(default=150, ge=20, le=600)
-    scan_frame_max_side: int = Field(default=1600, ge=480, le=4096)
+    scan_max_frames: int = Field(default=80, ge=20, le=600)
+    scan_frame_max_side: int = Field(default=1024, ge=480, le=4096)
     scan_min_duration_s: float = Field(default=8.0, ge=1.0, le=60.0)
     scan_max_duration_s: float = Field(default=300.0, ge=10.0, le=1800.0)
     scan_min_short_side: int = Field(default=480, ge=144, le=2160)

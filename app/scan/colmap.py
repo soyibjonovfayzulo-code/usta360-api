@@ -143,7 +143,7 @@ def parse_ply_xyz(path: Path) -> np.ndarray:
     return np.stack([data["x"], data["y"], data["z"]], axis=1).astype(np.float64)
 
 
-def reconstruct(exe: str | None, frames_dir: Path, work: Path, *, use_gpu: bool, dense: bool, timeout_s: int, progress: Progress, cancelled: Cancelled) -> Reconstruction:
+def reconstruct(exe: str | None, frames_dir: Path, work: Path, *, use_gpu: bool, dense: bool, timeout_s: int, threads: int = 2, max_features: int = 4096, progress: Progress, cancelled: Cancelled) -> Reconstruction:
     if not exe:
         raise PipelineError(RECONSTRUCTION_ENGINE_MISSING, "COLMAP_PATH is not set and colmap is not on PATH")
     work.mkdir(parents=True, exist_ok=True)
@@ -167,10 +167,12 @@ def reconstruct(exe: str | None, frames_dir: Path, work: Path, *, use_gpu: bool,
 
     _run([exe, "feature_extractor", "--database_path", str(db), "--image_path", str(frames_dir),
           "--ImageReader.single_camera", "1", "--ImageReader.camera_model", "SIMPLE_RADIAL",
-          f"--{ext_opt}.use_gpu", gpu], ranged(0.0, 0.3, _RE_EXTRACT), cancelled, deadline)
+          f"--{ext_opt}.use_gpu", gpu, f"--{ext_opt}.num_threads", str(threads),
+          "--SiftExtraction.max_num_features", str(max_features)], ranged(0.0, 0.3, _RE_EXTRACT), cancelled, deadline)
     _run([exe, "sequential_matcher", "--database_path", str(db), "--SequentialMatching.overlap", "10",
-          f"--{match_opt}.use_gpu", gpu], ranged(0.3, 0.55, _RE_MATCH), cancelled, deadline)
-    _run([exe, "mapper", "--database_path", str(db), "--image_path", str(frames_dir), "--output_path", str(sparse)],
+          f"--{match_opt}.use_gpu", gpu, f"--{match_opt}.num_threads", str(threads)], ranged(0.3, 0.55, _RE_MATCH), cancelled, deadline)
+    _run([exe, "mapper", "--database_path", str(db), "--image_path", str(frames_dir), "--output_path", str(sparse),
+          "--Mapper.num_threads", str(threads)],
          ranged(0.55, 0.9, _RE_REGISTER, use_total=True), cancelled, deadline)
 
     best: tuple[np.ndarray, np.ndarray, np.ndarray, Path] | None = None
