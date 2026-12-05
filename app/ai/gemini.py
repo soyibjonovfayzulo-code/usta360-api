@@ -7,7 +7,7 @@ from . import errors
 from .errors import AiError
 
 API_ROOT = "https://generativelanguage.googleapis.com/v1beta/models"
-TEXT_MODEL = "gemini-2.5-flash"
+TEXT_MODEL = "gemini-flash-latest"  # alias follows the current Flash model
 IMAGE_MODEL = "gemini-2.5-flash-image"
 
 
