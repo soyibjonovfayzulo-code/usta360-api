@@ -133,7 +133,7 @@ async def _cloudflare_one(pixels: list[int], prompt: str, client: httpx.AsyncCli
         timeout=TIMEOUT_S,
     )
     if res.status_code in (401, 403, 404):
-        raise AiError(503, errors.IMAGE_NOT_CONFIGURED, f"cloudflare status {res.status_code}")
+        raise AiError(503, errors.IMAGE_NOT_CONFIGURED, f"cloudflare status {res.status_code}: {res.text[:300]}")
     if res.status_code == 429 or res.status_code >= 500:
         raise AiError(503, errors.BUSY, f"cloudflare status {res.status_code}")
     if res.status_code >= 300 or not res.headers.get("content-type", "").startswith("image/"):
