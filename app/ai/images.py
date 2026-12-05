@@ -107,7 +107,12 @@ async def _gemini_edit(image: bytes, mime: str, prompt: str, n: int, client: htt
     return list(await asyncio.gather(*(_gemini_one(image, mime, prompt, client) for _ in range(n))))
 
 
-CF_MODEL = "@cf/runwayml/stable-diffusion-v1-5-img2img"
+# Img2img-capable Workers AI models, tried in order; accounts can lose access to older ones (error 5018).
+CF_MODELS = (
+    "@cf/lykon/dreamshaper-8-lcm",
+    "@cf/stabilityai/stable-diffusion-xl-base-1.0",
+    "@cf/runwayml/stable-diffusion-v1-5-img2img",
+)
 CF_MAX_SIDE = 768  # SD 1.5 works at ~512-768 px; also keeps the JSON body small
 
 
@@ -125,9 +130,22 @@ def _cf_input(image: bytes) -> list[int]:
 
 
 async def _cloudflare_one(pixels: list[int], prompt: str, client: httpx.AsyncClient) -> RemontVariant:
+    chosen = ImageSettings().image_model.strip()
+    models = (chosen,) if chosen else CF_MODELS
+    for model in models[:-1]:
+        try:
+            return await _cloudflare_call(model, pixels, prompt, client)
+        except AiError as e:
+            if e.status != 503 or "5018" not in e.log_detail and "status 404" not in e.log_detail:
+                raise
+            log.info("cloudflare model %s unavailable, trying next", model)
+    return await _cloudflare_call(models[-1], pixels, prompt, client)
+
+
+async def _cloudflare_call(model: str, pixels: list[int], prompt: str, client: httpx.AsyncClient) -> RemontVariant:
     s = get_settings()
     res = await client.post(
-        f"https://api.cloudflare.com/client/v4/accounts/{s.cloudflare_account_id.strip()}/ai/run/{CF_MODEL}",
+        f"https://api.cloudflare.com/client/v4/accounts/{s.cloudflare_account_id.strip()}/ai/run/{model}",
         json={"prompt": prompt, "image": pixels, "strength": 0.6, "num_steps": 20},
         headers={"Authorization": f"Bearer {s.cloudflare_api_token.strip()}"},
         timeout=TIMEOUT_S,
