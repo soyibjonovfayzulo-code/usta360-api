@@ -107,61 +107,72 @@ async def _gemini_edit(image: bytes, mime: str, prompt: str, n: int, client: htt
     return list(await asyncio.gather(*(_gemini_one(image, mime, prompt, client) for _ in range(n))))
 
 
-# Img2img-capable Workers AI models, tried in order; accounts can lose access to older ones (error 5018).
+# Workers AI FLUX.2 models edit a reference photo (multipart input_image_0); tried in order.
+# Older SD img2img models were removed from Workers AI (403 code 5018 / 410 Gone).
 CF_MODELS = (
-    "@cf/lykon/dreamshaper-8-lcm",
-    "@cf/stabilityai/stable-diffusion-xl-base-1.0",
-    "@cf/runwayml/stable-diffusion-v1-5-img2img",
+    "@cf/black-forest-labs/flux-2-klein-4b",
+    "@cf/black-forest-labs/flux-2-klein-9b",
+    "@cf/black-forest-labs/flux-2-dev",
 )
-CF_MAX_SIDE = 768  # SD 1.5 works at ~512-768 px; also keeps the JSON body small
+CF_MAX_SIDE = 1024
+CF_SKIP_MARKERS = ("5018", "status 404", "status 410")
 
 
-def _cf_input(image: bytes) -> list[int]:
+def _cf_input(image: bytes) -> tuple[bytes, int, int]:
+    """JPEG resized to <=1024 px with sides divisible by 16 (FLUX requirement), plus its size."""
     import cv2  # opencv is already a dependency (Smart Scan)
     import numpy as np
 
     img = cv2.imdecode(np.frombuffer(image, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         raise AiError(422, errors.BAD_IMAGE, "cannot decode image")
-    scale = CF_MAX_SIDE / max(img.shape[:2])
-    if scale < 1:
-        img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-    return list(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes())
+    h, w = img.shape[:2]
+    scale = min(1.0, CF_MAX_SIDE / max(h, w))
+    w, h = max(256, int(w * scale) // 16 * 16), max(256, int(h * scale) // 16 * 16)
+    img = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
+    return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes(), w, h
 
 
-async def _cloudflare_one(pixels: list[int], prompt: str, client: httpx.AsyncClient) -> RemontVariant:
+async def _cloudflare_call(model: str, photo: tuple[bytes, int, int], prompt: str, client: httpx.AsyncClient) -> RemontVariant:
+    s = get_settings()
+    jpeg, w, h = photo
+    res = await client.post(
+        f"https://api.cloudflare.com/client/v4/accounts/{s.cloudflare_account_id.strip()}/ai/run/{model}",
+        data={"prompt": prompt, "width": str(w), "height": str(h)},
+        files={"input_image_0": ("room.jpg", jpeg, "image/jpeg")},
+        headers={"Authorization": f"Bearer {s.cloudflare_api_token.strip()}"},
+        timeout=TIMEOUT_S,
+    )
+    detail = f"cloudflare {model} status {res.status_code}: {res.text[:300]}"
+    if res.status_code in (401, 403, 404, 410):
+        raise AiError(503, errors.IMAGE_NOT_CONFIGURED, detail)
+    if res.status_code == 429 or res.status_code >= 500:
+        raise AiError(503, errors.BUSY, detail)
+    if res.status_code >= 300:
+        raise AiError(502, errors.UPSTREAM, detail)
+    try:
+        data = res.json()["result"]["image"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise AiError(502, errors.UPSTREAM, f"cloudflare {model} unexpected response") from e
+    return RemontVariant(mime="image/jpeg" if data.startswith("/9j/") else "image/png", data_base64=data)
+
+
+async def _cloudflare_one(photo: tuple[bytes, int, int], prompt: str, client: httpx.AsyncClient) -> RemontVariant:
     chosen = ImageSettings().image_model.strip()
     models = (chosen,) if chosen else CF_MODELS
     for model in models[:-1]:
         try:
-            return await _cloudflare_call(model, pixels, prompt, client)
+            return await _cloudflare_call(model, photo, prompt, client)
         except AiError as e:
-            if e.status != 503 or "5018" not in e.log_detail and "status 404" not in e.log_detail:
+            if not any(m in e.log_detail for m in CF_SKIP_MARKERS):
                 raise
             log.info("cloudflare model %s unavailable, trying next", model)
-    return await _cloudflare_call(models[-1], pixels, prompt, client)
-
-
-async def _cloudflare_call(model: str, pixels: list[int], prompt: str, client: httpx.AsyncClient) -> RemontVariant:
-    s = get_settings()
-    res = await client.post(
-        f"https://api.cloudflare.com/client/v4/accounts/{s.cloudflare_account_id.strip()}/ai/run/{model}",
-        json={"prompt": prompt, "image": pixels, "strength": 0.6, "num_steps": 20},
-        headers={"Authorization": f"Bearer {s.cloudflare_api_token.strip()}"},
-        timeout=TIMEOUT_S,
-    )
-    if res.status_code in (401, 403, 404):
-        raise AiError(503, errors.IMAGE_NOT_CONFIGURED, f"cloudflare status {res.status_code}: {res.text[:300]}")
-    if res.status_code == 429 or res.status_code >= 500:
-        raise AiError(503, errors.BUSY, f"cloudflare status {res.status_code}")
-    if res.status_code >= 300 or not res.headers.get("content-type", "").startswith("image/"):
-        raise AiError(502, errors.UPSTREAM, f"cloudflare status {res.status_code}")
-    return RemontVariant(mime=res.headers["content-type"].split(";")[0], data_base64=base64.b64encode(res.content).decode())
+    return await _cloudflare_call(models[-1], photo, prompt, client)
 
 
 async def _cloudflare_edit(image: bytes, mime: str, prompt: str, n: int, client: httpx.AsyncClient) -> list[RemontVariant]:
-    pixels = _cf_input(image)
-    return [await _cloudflare_one(pixels, prompt, client) for _ in range(n)]  # sequential: free tier is rate-limited
+    photo = _cf_input(image)
+    return [await _cloudflare_one(photo, prompt, client) for _ in range(n)]  # sequential: free tier is rate-limited
 
 
 Adapter = Callable[[bytes, str, str, int, httpx.AsyncClient], Awaitable[list[RemontVariant]]]
