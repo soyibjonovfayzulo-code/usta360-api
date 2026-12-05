@@ -70,7 +70,7 @@ def capabilities() -> dict[str, Any]:
         },
         "retentionHours": s.scan_retention_hours,
         "stages": list(jobs.STAGES),
-        "openingsDetection": False,
+        "openingsDetection": True,  # open doorways / windows with something visible behind them
     }
 
 

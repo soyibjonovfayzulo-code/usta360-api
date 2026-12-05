@@ -85,6 +85,11 @@ def _preview(geometry: dict[str, Any], center: np.ndarray, factor: float) -> lis
     return np.round(pts, 3).tolist()
 
 
+def _scale_opening(o: dict[str, Any], factor: float) -> dict[str, Any]:
+    sizes = {k: round(float(o[k]) * factor, 4) for k in ("offset", "width", "height", "sillHeight")}
+    return {"edgeIndex": int(o["edgeIndex"]), "kind": o["kind"], **sizes, "confidence": o["confidence"]}
+
+
 def scale_geometry(geometry: dict[str, Any], reference: dict[str, Any], method: str) -> tuple[dict[str, Any], list[list[float]]]:
     """(room result in meters, preview point cloud in the same frame). `method` is 'known_length' or 'ar'."""
     kind, meters = str(reference["kind"]), float(reference["meters"])
@@ -114,10 +119,13 @@ def scale_geometry(geometry: dict[str, Any], reference: dict[str, Any], method: 
         "area": round(abs(_shoelace(poly)), 4),
         "perimeter": round(total, 4),
         "walls": walls,
+        "edgeConfidence": [w["confidence"] for w in walls],  # app contract (RoomScanResult)
+        "scaleMethod": method,
         "confidence": round(sum(w["confidence"] * w["length"] for w in walls) / total, 3),
         "unknownRegions": _unknown_regions(poly, edges, min(STRIP_MAX_M, 0.15 * shorter)),
-        "openings": [],
-        "openingsDetected": False,  # not implemented: doors/windows are added by the user in 3D Studio
+        "colors": geometry.get("colors"),
+        "openings": [_scale_opening(o, factor) for o in geometry.get("openings") or []],
+        "openingsDetected": "openings" in geometry,  # only open doorways / windows with something visible behind
         "scale": {"method": method, "reference": kind, "meters": meters, "factor": factor},
         "planes": geometry.get("planes", {}),
         "warnings": _warnings(height, longer, shorter),

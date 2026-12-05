@@ -2,7 +2,7 @@
 
 All values here are in reconstruction units; result.py applies the user's scale reference.
 Limitations (documented in docs/SCAN.md): the polygon is the convex intersection of the bounding wall
-half-planes, so L-shaped rooms are approximated by their convex hull; openings are not detected.
+half-planes, so L-shaped rooms are approximated by their convex hull; doorways and windows are found as see-through wall holes (openings.py).
 """
 
 from collections.abc import Callable
@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 
 from .errors import INSUFFICIENT_GEOMETRY, PipelineError
+from .openings import detect_openings
 from .planes import Plane, extract_planes
 
 COS_PARALLEL = float(np.cos(np.radians(15)))  # plane normal within 15° of up → horizontal plane
@@ -31,33 +32,43 @@ class Cloud:
     points: np.ndarray  # cleaned (N, 3)
     threshold: float  # RANSAC inlier distance (1.2 % of the cloud diagonal)
     diag: float
+    colors: np.ndarray | None = None  # (N, 3) uint8 aligned with points
 
 
 def _unit(v: np.ndarray) -> np.ndarray:
     return v / np.linalg.norm(v)
 
 
-def clean_points(points: np.ndarray, max_points: int = MAX_POINTS) -> np.ndarray:
-    """Drops non-finite values and far outliers (outside the 1–99 % box + 10 %), deterministic subsample."""
-    pts = points[np.isfinite(points).all(axis=1)]
-    if len(pts) < 10:
-        return pts
+def _clean_index(points: np.ndarray, max_points: int = MAX_POINTS) -> np.ndarray:
+    """Indices kept by clean_points (so per-point data such as colors stays aligned)."""
+    idx = np.flatnonzero(np.isfinite(points).all(axis=1))
+    if len(idx) < 10:
+        return idx
+    pts = points[idx]
     lo, hi = np.percentile(pts, 1, axis=0), np.percentile(pts, 99, axis=0)
     pad = (hi - lo) * 0.1
-    pts = pts[((pts >= lo - pad) & (pts <= hi + pad)).all(axis=1)]
-    if len(pts) > max_points:
-        pts = pts[np.linspace(0, len(pts) - 1, max_points).astype(int)]
-    return pts
+    idx = idx[((pts >= lo - pad) & (pts <= hi + pad)).all(axis=1)]
+    if len(idx) > max_points:
+        idx = idx[np.linspace(0, len(idx) - 1, max_points).astype(int)]
+    return idx
 
 
-def prepare_cloud(points: np.ndarray) -> Cloud:
-    pts = clean_points(np.asarray(points, dtype=np.float64))
+def clean_points(points: np.ndarray, max_points: int = MAX_POINTS) -> np.ndarray:
+    """Drops non-finite values and far outliers (outside the 1–99 % box + 10 %), deterministic subsample."""
+    return points[_clean_index(points, max_points)]
+
+
+def prepare_cloud(points: np.ndarray, colors: np.ndarray | None = None) -> Cloud:
+    raw = np.asarray(points, dtype=np.float64)
+    idx = _clean_index(raw)
+    pts = raw[idx]
+    cols = colors[idx] if colors is not None and len(colors) == len(raw) else None
     if len(pts) < 100:
         raise PipelineError(INSUFFICIENT_GEOMETRY, f"only {len(pts)} points")
     diag = float(np.linalg.norm(np.percentile(pts, 99, axis=0) - np.percentile(pts, 1, axis=0)))
     if diag <= 0:
         raise PipelineError(INSUFFICIENT_GEOMETRY, "degenerate point cloud")
-    return Cloud(points=pts, threshold=0.012 * diag, diag=diag)
+    return Cloud(points=pts, threshold=0.012 * diag, diag=diag, colors=cols)
 
 
 def detect_planes(cloud: Cloud, seed: int = 7, progress: Callable[[float], None] | None = None) -> list[Plane]:
@@ -244,6 +255,41 @@ def _edges(poly: Labeled, kept: list[dict[str, Any]], thr: float) -> list[dict[s
     return edges
 
 
+MIN_COLOR_POINTS = 30
+
+
+def _hex_median(rgb: np.ndarray) -> str | None:
+    """Median color as '#rrggbb' (robust to highlights/shadows); None with too few samples."""
+    if len(rgb) < MIN_COLOR_POINTS:
+        return None
+    r, g, b = (int(round(v)) for v in np.median(rgb.astype(np.float64), axis=0))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _edge_distance(pts2: np.ndarray, poly2: np.ndarray) -> np.ndarray:
+    """Distance of each 2D point to the nearest edge of a closed polygon."""
+    a, b = poly2, np.roll(poly2, -1, axis=0)
+    ab = b - a
+    ap = pts2[:, None, :] - a[None]
+    t = np.clip((ap * ab).sum(-1) / np.maximum((ab * ab).sum(-1), 1e-12), 0.0, 1.0)
+    return np.linalg.norm(ap - t[..., None] * ab, axis=-1).min(axis=1)
+
+
+def surface_colors(cloud: Cloud, heights: np.ndarray, floor: float | None, ceiling: float | None,
+                   flat: np.ndarray, band: np.ndarray, poly: Labeled) -> dict[str, str | None] | None:
+    """Measured wall/floor/ceiling colors from the reconstructed points (lighting shifts them; approximate)."""
+    if cloud.colors is None or len(poly) < 3:
+        return None
+    c, thr = cloud.colors, cloud.threshold
+    near_wall = np.zeros(len(c), dtype=bool)
+    near_wall[band] = _edge_distance(flat[band], np.array([p for p, _ in poly])) < 2 * thr
+    return {
+        "wall": _hex_median(c[near_wall]),
+        "floor": _hex_median(c[np.abs(heights - floor) < thr]) if floor is not None else None,
+        "ceiling": _hex_median(c[np.abs(heights - ceiling) < thr]) if ceiling is not None else None,
+    }
+
+
 def build_room(
     cloud: Cloud,
     planes: list[Plane],
@@ -283,6 +329,8 @@ def build_room(
         "planes": {"total": len(planes), "walls": len(kept), "floor": floor is not None, "ceiling": ceiling is not None},
         "points": len(pts),
         "preview": np.round(preview, 5).tolist(),
+        "colors": surface_colors(cloud, heights, floor, ceiling, flat, band, poly),
+        "openings": detect_openings(flat, heights, floor, ceiling, poly, ref, thr, cam_h),
     }
 
 
@@ -292,7 +340,8 @@ def analyze_room(
     cam_down: np.ndarray | None = None,
     up_hint: np.ndarray | None = None,
     seed: int = 7,
+    colors: np.ndarray | None = None,
 ) -> Geometry:
     """detect_planes + build_room in one call (tests, scripts)."""
-    cloud = prepare_cloud(points)
+    cloud = prepare_cloud(points, colors)
     return build_room(cloud, detect_planes(cloud, seed), cam_centers, cam_down, up_hint)

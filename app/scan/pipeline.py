@@ -92,7 +92,7 @@ def _process(job_id: str, cancelled: Callable[[], bool]) -> None:
     jobs.update_job(job_id, lambda j: {**j, "stats": {**j["stats"], **texture}})
     rec = _run_stage(job_id, "reconstruct", lambda p: reconstruct(frames_dir, work, p, cancelled))
     jobs.update_job(job_id, lambda j: {**j, "stats": {**j["stats"], "registeredImages": rec.registered, "points": int(len(rec.points)), "dense": rec.dense}})
-    cloud = room.prepare_cloud(rec.points)
+    cloud = room.prepare_cloud(rec.points, rec.colors)
     planes = _run_stage(job_id, "detect_planes", lambda p: room.detect_planes(cloud, progress=p))
     geometry = _run_stage(job_id, "build_model", lambda p: room.build_room(cloud, planes, rec.camera_centers, rec.camera_down))
     _write_json(d / "geometry.json", geometry)

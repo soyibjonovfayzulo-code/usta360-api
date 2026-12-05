@@ -35,6 +35,7 @@ class Reconstruction:
     camera_down: np.ndarray  # (M, 3) world direction of each image's "down" (+y in camera coordinates)
     registered: int
     dense: bool
+    colors: np.ndarray | None = None  # (N, 3) uint8 RGB aligned with points (sparse model only)
 
 
 def find_colmap(configured: str) -> str | None:
@@ -128,6 +129,18 @@ def parse_points_txt(path: Path) -> np.ndarray:
     return np.array(pts, dtype=np.float64).reshape(-1, 3)
 
 
+def parse_points_rgb(path: Path) -> np.ndarray:
+    """RGB (uint8) of each point in points3D.txt, in the same order as parse_points_txt."""
+    rgb = []
+    for ln in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not ln or ln.startswith("#"):
+            continue
+        parts = ln.split()
+        if len(parts) >= 7:
+            rgb.append((int(parts[4]), int(parts[5]), int(parts[6])))
+    return np.array(rgb, dtype=np.uint8).reshape(-1, 3)
+
+
 def parse_ply_xyz(path: Path) -> np.ndarray:
     """Reads x,y,z from COLMAP's binary little-endian fused.ply (float x y z [nx ny nz] uchar r g b)."""
     with path.open("rb") as f:
@@ -181,18 +194,18 @@ def reconstruct(exe: str | None, frames_dir: Path, work: Path, *, use_gpu: bool,
           "--Mapper.num_threads", str(threads)],
          ranged(0.55, 0.9, _RE_REGISTER, use_total=True), cancelled, deadline)
 
-    best: tuple[np.ndarray, np.ndarray, np.ndarray, Path] | None = None
+    best: tuple[np.ndarray, np.ndarray, np.ndarray, Path, np.ndarray] | None = None
     for model in sorted(p for p in sparse.iterdir() if p.is_dir()):
         txt = work / f"txt_{model.name}"
         txt.mkdir(exist_ok=True)
         _run([exe, "model_converter", "--input_path", str(model), "--output_path", str(txt), "--output_type", "TXT"], lambda _l: None, cancelled, deadline)
         cams, downs = parse_images_txt(txt / "images.txt")
         if best is None or len(cams) > len(best[1]):
-            best = (parse_points_txt(txt / "points3D.txt"), cams, downs, model)
+            best = (parse_points_txt(txt / "points3D.txt"), cams, downs, model, parse_points_rgb(txt / "points3D.txt"))
     if best is None or len(best[0]) < _MIN_POINTS:
         raise PipelineError(RECONSTRUCTION_FAILED, "no usable sparse model (too little overlap or texture)")
     progress(0.92)
-    points, cams, downs, model = best
+    points, cams, downs, model, colors = best
     used_dense = False
     if dense:
         try:
@@ -203,8 +216,9 @@ def reconstruct(exe: str | None, frames_dir: Path, work: Path, *, use_gpu: bool,
             _run([exe, "stereo_fusion", "--workspace_path", str(dense_dir), "--output_path", str(fused)], lambda _l: None, cancelled, deadline)
             dense_points = parse_ply_xyz(fused)
             if len(dense_points) > len(points):
-                points, used_dense = dense_points, True
+                points, used_dense, colors = dense_points, True, None
         except PipelineError:
             used_dense = False  # dense needs CUDA; the sparse model is still valid
     progress(1.0)
-    return Reconstruction(points=points, camera_centers=cams, camera_down=downs, registered=len(cams), dense=used_dense)
+    return Reconstruction(points=points, camera_centers=cams, camera_down=downs, registered=len(cams), dense=used_dense,
+                          colors=colors if colors is not None and len(colors) == len(points) else None)
