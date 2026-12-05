@@ -25,6 +25,9 @@ class Settings(BaseSettings):
 
     image_api_url: str = ""
     image_api_key: str = ""
+    # Free img2img for AI Remont: Cloudflare Workers AI (dash.cloudflare.com).
+    cloudflare_account_id: str = ""
+    cloudflare_api_token: str = ""
 
     scan_gpu_worker_url: str = ""
     scan_gpu_worker_token: str = ""
@@ -54,7 +57,7 @@ class Settings(BaseSettings):
         """Which integrations are configured — booleans only, never values."""
         return {
             "ai_text": {"configured": bool((self.anthropic_api_key and self.anthropic_model) or self.gemini_api_key)},
-            "ai_image": {"configured": bool((self.image_api_url and self.image_api_key) or self.gemini_api_key)},
+            "ai_image": {"configured": bool((self.image_api_url and self.image_api_key) or self.gemini_api_key or self.cloudflare_api_token)},
             "scan_local": {"configured": True, "detail": "opencv"},
             "scan_gpu": {"configured": bool(self.scan_gpu_worker_url)},
             "auth": {"configured": len(self.auth_secret) >= 32},

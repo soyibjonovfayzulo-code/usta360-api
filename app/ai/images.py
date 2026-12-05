@@ -107,19 +107,61 @@ async def _gemini_edit(image: bytes, mime: str, prompt: str, n: int, client: htt
     return list(await asyncio.gather(*(_gemini_one(image, mime, prompt, client) for _ in range(n))))
 
 
+CF_MODEL = "@cf/runwayml/stable-diffusion-v1-5-img2img"
+CF_MAX_SIDE = 768  # SD 1.5 works at ~512-768 px; also keeps the JSON body small
+
+
+def _cf_input(image: bytes) -> list[int]:
+    import cv2  # opencv is already a dependency (Smart Scan)
+    import numpy as np
+
+    img = cv2.imdecode(np.frombuffer(image, np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise AiError(422, errors.BAD_IMAGE, "cannot decode image")
+    scale = CF_MAX_SIDE / max(img.shape[:2])
+    if scale < 1:
+        img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    return list(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes())
+
+
+async def _cloudflare_one(pixels: list[int], prompt: str, client: httpx.AsyncClient) -> RemontVariant:
+    s = get_settings()
+    res = await client.post(
+        f"https://api.cloudflare.com/client/v4/accounts/{s.cloudflare_account_id.strip()}/ai/run/{CF_MODEL}",
+        json={"prompt": prompt, "image": pixels, "strength": 0.6, "num_steps": 20},
+        headers={"Authorization": f"Bearer {s.cloudflare_api_token.strip()}"},
+        timeout=TIMEOUT_S,
+    )
+    if res.status_code in (401, 403, 404):
+        raise AiError(503, errors.IMAGE_NOT_CONFIGURED, f"cloudflare status {res.status_code}")
+    if res.status_code == 429 or res.status_code >= 500:
+        raise AiError(503, errors.BUSY, f"cloudflare status {res.status_code}")
+    if res.status_code >= 300 or not res.headers.get("content-type", "").startswith("image/"):
+        raise AiError(502, errors.UPSTREAM, f"cloudflare status {res.status_code}")
+    return RemontVariant(mime=res.headers["content-type"].split(";")[0], data_base64=base64.b64encode(res.content).decode())
+
+
+async def _cloudflare_edit(image: bytes, mime: str, prompt: str, n: int, client: httpx.AsyncClient) -> list[RemontVariant]:
+    pixels = _cf_input(image)
+    return [await _cloudflare_one(pixels, prompt, client) for _ in range(n)]  # sequential: free tier is rate-limited
+
+
 Adapter = Callable[[bytes, str, str, int, httpx.AsyncClient], Awaitable[list[RemontVariant]]]
-PROVIDERS: dict[str, Adapter] = {"openai": _openai_edit, "gemini": _gemini_edit}
+PROVIDERS: dict[str, Adapter] = {"openai": _openai_edit, "gemini": _gemini_edit, "cloudflare": _cloudflare_edit}
 
 
 def provider_name() -> str:
     chosen = ImageSettings().image_provider.strip().lower()
-    return chosen or ("openai" if get_settings().image_api_url else "gemini")
+    s = get_settings()
+    return chosen or ("openai" if s.image_api_url else "cloudflare" if s.cloudflare_api_token else "gemini")
 
 
 def is_configured() -> bool:
     s, name = get_settings(), provider_name()
     if name == "gemini":
         return gemini.is_configured()
+    if name == "cloudflare":
+        return bool(s.cloudflare_account_id.strip() and s.cloudflare_api_token.strip())
     return bool(s.image_api_url and s.image_api_key) and name in PROVIDERS
 
 
