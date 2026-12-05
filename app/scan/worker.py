@@ -11,7 +11,7 @@ from . import pipeline
 _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scan")
 _active: set[str] = set()
 _lock = threading.Lock()
-_log = logging.getLogger(__name__)
+_log = logging.getLogger("usta360.scan")
 PING_EVERY_S = 240  # free hosts (Render) stop the instance after ~15 min without inbound requests
 
 

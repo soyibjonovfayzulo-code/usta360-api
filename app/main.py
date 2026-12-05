@@ -1,5 +1,6 @@
 """USTA360 FastAPI application: CORS for the Capacitor app, body size limit, health, feature routers."""
 
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
@@ -13,6 +14,13 @@ from .routers import ai, auth, masters, scan
 from .storage import ensure_storage
 
 settings = get_settings()
+# uvicorn only configures its own loggers; without this our INFO lines (stage timings, AI fallbacks) are dropped
+_app_log = logging.getLogger("usta360")
+if not _app_log.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(levelname)s: %(name)s %(message)s"))
+    _app_log.addHandler(_handler)
+    _app_log.setLevel(logging.INFO)
 
 
 @asynccontextmanager

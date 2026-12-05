@@ -40,8 +40,10 @@ class _Reporter:
 def _run_stage(job_id: str, key: str, fn: Callable[[Callable[[float], None]], T]) -> T:
     jobs.update_job(job_id, lambda j: {**j, "currentStage": key})
     jobs.set_stage(job_id, key, "running", 0.0)
+    start = time.monotonic()
     out = fn(_Reporter(job_id, key))
     jobs.set_stage(job_id, key, "done", 1.0)
+    log.info("scan %s stage %s took %.1fs", job_id[:8], key, time.monotonic() - start)
     return out
 
 

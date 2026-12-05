@@ -3,6 +3,7 @@
 Progress comes from COLMAP's own log lines (files processed, images matched, images registered).
 """
 
+import logging
 import re
 import shutil
 import subprocess
@@ -24,6 +25,7 @@ _RE_EXTRACT = re.compile(r"Processed file \[(\d+)/(\d+)\]")
 _RE_MATCH = re.compile(r"Matching image \[(\d+)/(\d+)\]")
 _RE_REGISTER = re.compile(r"Registering image #\d+ \((\d+)\)")
 _MIN_POINTS = 200
+_log = logging.getLogger("usta360.scan")
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,7 @@ def _gpu_option_prefix(exe: str) -> tuple[str, str]:
 
 
 def _run(cmd: list[str], on_line: Callable[[str], None], cancelled: Cancelled, deadline: float) -> None:
+    started = time.monotonic()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     reason: list[str] = []
 
@@ -80,6 +83,7 @@ def _run(cmd: list[str], on_line: Callable[[str], None], cancelled: Cancelled, d
         on_line(line)
     proc.wait()
     watcher.join(timeout=2)
+    _log.info("colmap %s took %.1fs", cmd[1], time.monotonic() - started)
     if "cancelled" in reason:
         raise JobCancelled()
     if "timeout" in reason:
@@ -168,7 +172,9 @@ def reconstruct(exe: str | None, frames_dir: Path, work: Path, *, use_gpu: bool,
     _run([exe, "feature_extractor", "--database_path", str(db), "--image_path", str(frames_dir),
           "--ImageReader.single_camera", "1", "--ImageReader.camera_model", "SIMPLE_RADIAL",
           f"--{ext_opt}.use_gpu", gpu, f"--{ext_opt}.num_threads", str(threads),
-          "--SiftExtraction.max_num_features", str(max_features)], ranged(0.0, 0.3, _RE_EXTRACT), cancelled, deadline)
+          "--SiftExtraction.max_num_features", str(max_features),
+          # no 2x upsampling: ~4x less work; its tiny-scale features are the ones the cap drops anyway
+          "--SiftExtraction.first_octave", "0"], ranged(0.0, 0.3, _RE_EXTRACT), cancelled, deadline)
     _run([exe, "sequential_matcher", "--database_path", str(db), "--SequentialMatching.overlap", "10",
           f"--{match_opt}.use_gpu", gpu, f"--{match_opt}.num_threads", str(threads)], ranged(0.3, 0.55, _RE_MATCH), cancelled, deadline)
     _run([exe, "mapper", "--database_path", str(db), "--image_path", str(frames_dir), "--output_path", str(sparse),
