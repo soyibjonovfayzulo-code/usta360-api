@@ -24,6 +24,10 @@ class ScanSettings(BaseSettings):
     colmap_threads: int = Field(default=2, ge=1, le=64)
     colmap_max_features: int = Field(default=4096, ge=1024, le=16384)
 
+    # Optional remote COLMAP worker (modal_scan.py). Both set → the reconstruct stage runs there instead of locally.
+    scan_remote_url: str = ""
+    scan_remote_key: str = ""
+
     scan_max_frames: int = Field(default=80, ge=20, le=600)
     scan_frame_max_side: int = Field(default=1024, ge=480, le=4096)
     scan_min_duration_s: float = Field(default=8.0, ge=1.0, le=60.0)

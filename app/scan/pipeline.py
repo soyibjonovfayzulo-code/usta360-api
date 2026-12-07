@@ -12,7 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
 
-from . import colmap, jobs, room, video
+from . import colmap, jobs, remote, room, video
 from .errors import INTERNAL_ERROR, JobCancelled, PipelineError
 from .result import scale_geometry
 from .settings import get_scan_settings
@@ -56,6 +56,9 @@ def _write_json(path: Path, data: Any) -> None:
 def reconstruct(frames_dir: Path, work: Path, progress: Callable[[float], None], cancelled: Callable[[], bool]) -> colmap.Reconstruction:
     """Indirection so tests can replace the COLMAP step with a synthetic reconstruction."""
     s = get_scan_settings()
+    if s.scan_remote_url and s.scan_remote_key:
+        return remote.reconstruct(frames_dir, s.scan_remote_url, s.scan_remote_key, max_features=s.colmap_max_features,
+                                  timeout_s=s.colmap_timeout_s, progress=progress, cancelled=cancelled)
     return colmap.reconstruct(
         colmap.find_colmap(s.colmap_path), frames_dir, work,
         use_gpu=s.colmap_use_gpu, dense=s.colmap_dense, timeout_s=s.colmap_timeout_s,
