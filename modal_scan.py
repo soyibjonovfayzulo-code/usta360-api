@@ -64,7 +64,7 @@ def api():
     web = FastAPI()
 
     def check(key: str | None) -> None:
-        if not hmac.compare_digest((key or "").encode(), os.environ["SCAN_REMOTE_KEY"].encode()):
+        if not hmac.compare_digest((key or "").strip().encode(), os.environ["SCAN_REMOTE_KEY"].strip().encode()):
             raise HTTPException(401, "bad key")
 
     @web.post("/jobs")

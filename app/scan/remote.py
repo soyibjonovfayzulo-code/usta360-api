@@ -41,7 +41,7 @@ def reconstruct(frames_dir: Path, url: str, key: str, *, max_features: int, time
                 client: httpx.Client | None = None, sleep: Callable[[float], None] = time.sleep) -> Reconstruction:
     own = client is None
     http = client or httpx.Client(timeout=REQUEST_TIMEOUT_S)
-    headers = {"X-Scan-Key": key}
+    headers = {"X-Scan-Key": key.strip()}  # pasted keys often carry a trailing space / newline
     base = url.rstrip("/")
     try:
         r = http.post(f"{base}/jobs", params={"max_features": max_features}, content=_zip_frames(frames_dir),
